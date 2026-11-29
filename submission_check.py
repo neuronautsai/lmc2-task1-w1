@@ -55,7 +55,8 @@ def make_inputs(input_root, model_dir, plan_dir=None):
         torch.save({"model": SmpUNet("resnet18", None).state_dict(), "epoch": 0,
                     "cfg": {"arch": "smp", "encoder_name": "resnet18", "encoder_weights": "imagenet",
                             "modality_mode": "none"}}, p / "smp_random.pt")
-        json.dump({"Nucleus": ["unet_random.pt"], "Tubulin": ["unet_random.pt", "smp_random.pt"]},
+        json.dump({"Nucleus": ["unet_random.pt"], "Tubulin": ["unet_random.pt", "smp_random.pt"],
+                   "Actin": {"unet_random.pt": 0.25, "smp_random.pt": 0.75}},
                   open(p / "members.json", "w"))
         json.dump({"Tubulin": {"tv": 0.03}, "Actin": {"offset": 0.05, "gamma": 1.25}}, open(p / "postprocess.json", "w"))
         print(f"wrote a U-Net, a pretrained-encoder U-Net, members.json and postprocess.json to {plan_dir}")

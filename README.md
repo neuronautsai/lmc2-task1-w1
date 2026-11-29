@@ -28,6 +28,7 @@ The work is reported in the task issue (itu-biai/dlct-docs #323). A copy of ever
   11. BM3D-denoised input as a second channel: `bm3d_input.py time` and `build`, then `train.py --extra-input bm3d`.
   12. Literature review: [`results/literature_review.md`](results/literature_review.md).
   - Fixed example set of #323 for any runs: `example_grid.py`.
+  - Comment on the I2I CT denoising work (larger model of another architecture, longer training at a lower learning rate, mixture weights chosen on held-out data): `train.py --arch smp --encoder resnet50`, `train.py --config-from RUN/best.pt --init-from RUN/best.pt --lr 2e-5 --epochs 20`, and `fit_weights.py` (weight between two model groups per organelle, chosen on the held-out studies, deployed as a weighted `members.json`).
 - Scores: `evaluate.py` is a local proxy and `official_metrics.py` an official-style reconstruction. Neither is an official challenge score. Decisions are taken on the official-style scorer, because the proxy was misleading in items 4 and 5.
 
 ## Pipeline
@@ -101,6 +102,7 @@ python infer.py --checkpoint best.pt --input IMAGE.tif --out PRED.ome.tiff
 | `inference.py`, `ome_utils.py`, `Dockerfile`, `requirements-submission.txt` | Grand Challenge container |
 | `submission_check.py`, `.github/workflows/submission.yml` | Container checks, run locally and in CI on synthetic inputs |
 | `mock_check.py` | Model tarball for Grand Challenge and its end-to-end check on real validation images |
+| `fit_weights.py` | Mixture weight between two model groups per organelle, chosen on held-out training studies |
 | `output_scale.json` | Per-organelle intensity range for the float32 output mode |
 | `results/` | Data figures, split manifest, Week 2 figures, results record of the issue, literature review (`literature_review.md`) |
 

@@ -19,8 +19,9 @@ may hold a full training checkpoint ({"model", "cfg", ...}) or a bare state_dict
 predictions are averaged in [0, 1] before the output mapping.
 
 Optional files next to the weights:
-  members.json      {"Nucleus": ["a.pt", "b.pt"], ...}: the weight files averaged for each organelle (#333 item 3).
-                    Organelles not listed use every weight file. Names are paths relative to the weights folder.
+  members.json      {"Nucleus": ["a.pt", "b.pt"], ...}: the weight files averaged for each organelle (#333 item 3), or
+                    {"Nucleus": {"a.pt": 0.25, "b.pt": 0.75}, ...}: a weighted mean (fit_weights.py, weights normalized
+                    to sum 1). Organelles not listed use every weight file. Names are paths relative to the weights folder.
   postprocess.json  per-organelle post-processing applied in [0, 1] before the output mapping (#333 item 9), same
                     format as postprocess.py writes (postprocess_selected.json).
 For each input the log also records the z position fields of the OME-XML and a sharpness value (variance of the
@@ -74,16 +75,17 @@ def find_weights():
 def load_plan(model_dir, weights):
     """Members per organelle (indices into weights) and post-processing settings, from the optional JSON files."""
     names = [str(p.relative_to(model_dir)) for p in weights]
-    members = {o: list(range(len(weights))) for o in OUTPUT_ORDER}
+    members = {o: [(i, 1.0) for i in range(len(weights))] for o in OUTPUT_ORDER}
     f = model_dir / "members.json"
     if f.exists():
         for organelle, files in json.load(open(f)).items():
             if organelle not in OUTPUT_ORDER:
                 raise ValueError(f"members.json: unknown organelle {organelle!r}")
-            missing = [n for n in files if n not in names]
-            if missing or not files:
+            pairs = list(files.items()) if isinstance(files, dict) else [(n, 1.0) for n in files]
+            missing = [n for n, _ in pairs if n not in names]
+            if missing or not pairs or any(float(w) < 0 for _, w in pairs) or sum(float(w) for _, w in pairs) <= 0:
                 raise ValueError(f"members.json: {organelle} lists {files}, weight files are {names}")
-            members[organelle] = [names.index(n) for n in files]
+            members[organelle] = [(names.index(n), float(w)) for n, w in pairs]
     f = model_dir / "postprocess.json"
     plan = check_plan(json.load(open(f))) if f.exists() else {}
     return names, members, plan
@@ -111,14 +113,17 @@ def load_model(path, device):
 
 
 def predict_ensemble(models, x, cfg, members=None):
-    """Mean prediction in [0, 1]. members: {organelle: [model indices]}, default every model for every organelle."""
-    used = sorted({i for idx in (members or {}).values() for i in idx}) if members else list(range(len(models)))
-    preds = {i: predict_tta(models[i], x, cfg.tile_size, OVERLAP, window=WINDOW, n_tta=N_TTA) for i in used}
+    """Weighted mean prediction in [0, 1]. members: {organelle: [(model index, weight)]}, default every model with
+    weight 1 for every organelle."""
     if not members:
-        return np.mean([preds[i] for i in used], axis=0)
+        return np.mean([predict_tta(m, x, cfg.tile_size, OVERLAP, window=WINDOW, n_tta=N_TTA) for m in models], axis=0)
+    used = sorted({i for pairs in members.values() for i, w in pairs if w > 0})
+    preds = {i: predict_tta(models[i], x, cfg.tile_size, OVERLAP, window=WINDOW, n_tta=N_TTA) for i in used}
     out = np.empty_like(preds[used[0]])
     for k, organelle in enumerate(OUTPUT_ORDER):
-        out[k] = np.mean([preds[i][k] for i in members[organelle]], axis=0)
+        pairs = [(i, w) for i, w in members[organelle] if w > 0]
+        total = sum(w for _, w in pairs)
+        out[k] = sum(w * preds[i][k] for i, w in pairs) / total
     return out
 
 
@@ -177,7 +182,8 @@ def run():
     models = [load_model(p, device) for p in weights]
     names, members, plan = load_plan(model_dir, weights)
     print(f"output mode {OUTPUT_MODE} | models {len(models)} | window {WINDOW} | overlap {OVERLAP} | tta {N_TTA}", flush=True)
-    print("members per organelle:", json.dumps({o: [names[i] for i in m] for o, m in members.items()}), flush=True)
+    print("members per organelle:", json.dumps({o: {names[i]: round(w / sum(v for _, v in m), 4) for i, w in m}
+                                               for o, m in members.items()}), flush=True)
     print("post-processing:", json.dumps(plan) if plan else "none", flush=True)
     files = sorted(p for p in INPUT_DIR.iterdir() if p.suffix.lower() in (".tif", ".tiff"))
     if not files:

@@ -62,6 +62,7 @@ class ChallengeConfig:
     ssl_checkpoint: str = ""  # ssl_encoder.pt from ssl_pretrain.py, loaded into the smp encoder before training (Run B)
     extra_input: str = ""  # "bm3d": a BM3D-denoised copy of the input as a second input channel (item 11)
     extra_input_dir: Path | None = None  # folder of <prepared stem>_bm3d.npy written by bm3d_input.py build
+    init_from: str = ""  # checkpoint whose model weights start the training (continuation at a lower learning rate, #333)
 
 
 def declared_rule(cfg):
