@@ -100,9 +100,10 @@ python infer.py --checkpoint best.pt --input IMAGE.tif --out PRED.ome.tiff
 | `infer.py` | End-to-end inference on one image |
 | `inference.py`, `ome_utils.py`, `Dockerfile`, `requirements-submission.txt` | Grand Challenge container |
 | `submission_check.py`, `.github/workflows/submission.yml` | Container checks, run locally and in CI on synthetic inputs |
+| `mock_check.py` | Model tarball for Grand Challenge and its end-to-end check on real validation images |
 | `output_scale.json` | Per-organelle intensity range for the float32 output mode |
 | `results/` | Data figures, split manifest, Week 2 figures, results record of the issue, literature review (`literature_review.md`) |
 
 ## Container
 
-`docker build -t lmc2-task1 .` builds the Grand Challenge image. The model weights are uploaded to the Grand Challenge algorithm as a model file and are not part of the image. Tags: `v0.1.0` (uint8 output, active on Grand Challenge) and `v0.2.0` (float32 output mode).
+`docker build -t lmc2-task1 .` builds the Grand Challenge image. The model weights are uploaded to the Grand Challenge algorithm as a model file and are not part of the image. Tags: `v0.1.0` (uint8 output), `v0.2.0` (float32 output mode) and `v0.3.0` (8x TTA by default, pretrained-encoder U-Nets, `members.json` and `postprocess.json`, used for Mock submission 3). `mock_check.py build` packs the model tarball and `mock_check.py check` runs `inference.py` on real validation images with that tarball before the upload.
