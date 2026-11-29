@@ -9,6 +9,7 @@ Markdown copies of the result comments posted on the follow-up task issue (itu-b
 | 3 | [03_week2_encoder_ensemble.md](03_week2_encoder_ensemble.md) | Week 2: pretrained encoder, held-out selection, ensemble with TTA, member groups, modality, post-processing, focal plane |
 | 4 | [04_item9_postprocess_validation.md](04_item9_postprocess_validation.md) | Item 9: post-processing chosen on the held-out studies, checked on the validation split, Mock 3 configuration |
 | 5 | [05_item7_time_check_mock3.md](05_item7_time_check_mock3.md) | Item 7: time check on a T4, Mock 3 configuration and package, plan for the I2I CT denoising comment |
+| 6 | [06_remaining_items_runs.md](06_remaining_items_runs.md) | Remaining items: code and runs before the freeze, status of every item |
 
 Week 1 work of this task that was posted on #323 before the move to #333 (collected in comment 2):
 
