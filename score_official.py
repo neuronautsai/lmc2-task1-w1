@@ -17,6 +17,12 @@ Inputs are read from the raw TIFFs with the declared rule (as in the Week 2 run)
 model, and the ground truth for the official-style metrics is the RAW target image. The current proxy columns
 (proxy_ssim, proxy_pcc) are computed in the same pass on the normalized target, so they can be compared with the
 Week 2 summary.csv. Official-style columns are described in official_metrics.py and are not official scores.
+The lmc_* columns come from the organizers' own evaluator (lmc_official_metrics.py).
+
+Container path (#333 review of 6 December): --postprocess PLAN.json applies a per-organelle plan (postprocess.py
+format) to every variant, and --uint8 then writes round(255 p) as the container does, so the written file is scored.
+--pred-cache DIR saves the ensemble prediction (float16, before post-processing) of every image as
+DIR/<study>_<image_id>.npy, which postprocess.py --pred-cache reads instead of predicting again.
 """
 import argparse
 import json
@@ -32,6 +38,7 @@ from config import MODALITIES, ORGANELLES, ChallengeConfig
 from dataset import eval_dataset
 from evaluate import score_image
 from official_metrics import METRIC_COLUMNS, official_metrics
+from postprocess import apply_all, check_plan
 from predict import WINDOWS, predict_tta
 from unet import unet_from_checkpoint
 
@@ -78,7 +85,11 @@ def main():
     ap.add_argument("--split", choices=["val", "heldout"], default="val",
                     help="heldout: the held-out training studies of --heldout-json (for choices made without the val split)")
     ap.add_argument("--heldout-json", default=None, help="heldout_studies.json written by train.py --select-on heldout")
+    ap.add_argument("--postprocess", default=None, help="per-organelle plan JSON applied to every variant")
+    ap.add_argument("--uint8", action="store_true", help="score round(255 p) as the container writes it")
+    ap.add_argument("--pred-cache", default=None, help="save the ensemble prediction of each image here (float16)")
     a = ap.parse_args()
+    plan = check_plan(json.load(open(a.postprocess))) if a.postprocess else {}
     kw = {}
     if a.data_root:
         kw["data_root"] = Path(a.data_root)
@@ -142,6 +153,14 @@ def main():
             preds[name] = predict_tta(model, x, cfg.tile_size, overlap, mod=mod, window=a.window, n_tta=8 if a.tta else 1)
         for gname, idx in groups.items():
             preds[gname] = np.mean([preds[names[i]] for i in idx], axis=0)
+        if a.pred_cache:
+            cache_key = "ensemble" if "ensemble" in preds else variants[-1]
+            Path(a.pred_cache).mkdir(parents=True, exist_ok=True)
+            np.save(Path(a.pred_cache) / f"{int(r.study)}_{int(r.image_id)}.npy", preds[cache_key].astype(np.float16))
+        written = {}
+        for v in variants:
+            q = apply_all(preds[v], plan) if plan else preds[v]
+            written[v] = np.round(np.clip(q, 0.0, 1.0) * 255.0).astype(np.uint8) if a.uint8 else q
         obs = item["observed"].numpy()
         raws = {}
         for k, organelle in enumerate(ORGANELLES):
@@ -149,8 +168,9 @@ def main():
                 path = cfg.data_root / f"Study_{int(r.study):02d}" / r[f"{organelle}_file"]
                 raws[k] = retry(lambda: tifffile.imread(path)).astype(np.float64)
         for v in variants:
-            pred = preds[v]
-            proxy = {x_["organelle"]: x_ for x_ in score_image(pred, item["target"].numpy(), obs)}
+            pred = written[v]
+            proxy = {x_["organelle"]: x_ for x_ in score_image(np.asarray(pred, dtype=np.float32) / (255.0 if a.uint8 else 1.0),
+                                                                item["target"].numpy(), obs)}
             for k, organelle in enumerate(ORGANELLES):
                 if not obs[k]:
                     continue
@@ -158,7 +178,7 @@ def main():
                 assert raw.shape == pred[k].shape, f"shape mismatch {r.study} {r.image_id} {organelle}"
                 row = {"study": int(r.study), "image_id": int(r.image_id), "modality": r.modality, "organelle": organelle,
                        "proxy_ssim": proxy[organelle]["ssim"], "proxy_pcc": proxy[organelle]["pcc"]}
-                row.update(official_metrics(raw, pred[k]))
+                row.update(official_metrics(raw, pred[k], organelle))
                 rows[v].append(row)
                 if len(raw_keep[v]) < 5:
                     raw_keep[v].append(raw)
@@ -194,11 +214,12 @@ def main():
                 "modality_label": a.modality_label if uses_mod else "not used",
                 "epoch": epochs[members[0]] if not is_ens else [epochs[i] for i in members],
                 "window": a.window, "overlap": overlap, "tta": a.tta, "split": a.split, "heldout_json": a.heldout_json,
+                "postprocess": plan, "uint8": a.uint8,
                 "n_images": len(idxs), "n_rows": len(df),
                 "macro_over_organelles": macro, "undefined_counts": undefined,
                 "max_abs_change_under_affine_rescaling_of_prediction": inv,
-                "assumptions": "SSIM data_range (1.0 or joint range), window and K1/K2 unpublished. "
-                               "MAE, cosine and Euclidean definitions assumed, see official_metrics.py"}
+                "assumptions": "off_*: SSIM data_range (1.0 or joint range) and distance definitions assumed. "
+                               "lmc_*: the organizers' evaluator, see official_metrics.py"}
         json.dump(info, open(o / "official_score_info.json", "w"), indent=2)
         overview[v] = macro
         per_org[v] = df.groupby("organelle")[["off_ssim_dr1", "off_pcc"]].mean().reindex(ORGANELLES)

@@ -30,6 +30,7 @@ The work is reported in the task issue (itu-biai/dlct-docs #323). A copy of ever
   - Fixed example set of #323 for any runs: `example_grid.py`.
   - Comment on the I2I CT denoising work (larger model of another architecture, longer training at a lower learning rate, mixture weights chosen on held-out data): `train.py --arch smp --encoder resnet50`, `train.py --config-from RUN/best.pt --init-from RUN/best.pt --lr 2e-5 --epochs 20`, and `fit_weights.py` (weight between two model groups per organelle, chosen on the held-out studies, deployed as a weighted `members.json`).
 - Scores: `evaluate.py` is a local proxy and `official_metrics.py` an official-style reconstruction. Neither is an official challenge score. Decisions are taken on the official-style scorer, because the proxy was misleading in items 4 and 5.
+- Review of 6 December (plan until the 17 January Mock cutoff), items 1 and 2: the organizers' evaluator is copied verbatim into `lmc_official_metrics.py` (their public repository, `01_organisation/evaluation/metrics.py`) and adds the `lmc_*` columns, `decision_score.py` gives the 14-cell rank-aware decision score (change per cell divided by the Run A seed std), and `score_official.py` and `postprocess.py` score the written uint8 file (`--uint8`) and share a prediction cache (`--pred-cache`). Notebook `step8_official_evaluator`.
 
 ## Pipeline
 
@@ -85,6 +86,7 @@ python infer.py --checkpoint best.pt --input IMAGE.tif --out PRED.ome.tiff
 | `predict.py` | Tiled full-image inference with test-time augmentation, local scoring |
 | `evaluate.py` | Local proxy metrics (SSIM, PCC) |
 | `official_metrics.py`, `score_official.py` | Official-style metrics, rescoring of checkpoints, ensembles and member groups, with TTA |
+| `lmc_official_metrics.py`, `decision_score.py` | The organizers' evaluator (verbatim copy), and the 14-cell decision score built on it |
 | `defocus_eval.py` | Sensitivity of a model to the focal plane of the input |
 | `postprocess.py` | Per-organelle post-processing (TV, background offset, gamma), its sweep and selection |
 | `ssl_pretrain.py` | Masked-image pretraining of the encoder on transmitted-light slices of the training split |

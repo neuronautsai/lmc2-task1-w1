@@ -15,6 +15,12 @@ by the rule of the issue: the highest SSIM among the settings that raise SSIM an
 the honest choice for models that did not train on them. On the validation split the choice is optimistic, because it
 is made on the reported images.
 
+Review of 6 December (#333 items 1 and 2): every row also carries the organizers' evaluator columns (lmc_*), --uint8
+scores round(255 p) as the container writes it, --combine adds every offset and gamma pair (a black point plus gamma),
+and --pred-cache DIR reads the ensemble prediction saved by score_official.py --pred-cache (or saves it there) so the
+models run once per image. The choice for the final plan is made with decision_score.py on the held-out rows, the
+built-in SSIM and PCC rule is kept only for comparison with record 04.
+
 Usage:
   python postprocess.py --checkpoint W3/base_s42/best.pt W3/base_s123/best.pt W3/base_s456/best.pt --tta --out OUT
   python postprocess.py --checkpoint RUN/best.pt --split heldout --heldout-json RUN/heldout_studies.json --out OUT
@@ -66,10 +72,13 @@ def check_plan(plan):
     return plan
 
 
-def variants_from(grid):
+def variants_from(grid, combine=False):
     out = [("none", {})]
     for key in ("tv", "offset", "gamma"):
         out += [(f"{key}={v:g}", {key: float(v)}) for v in grid[key]]
+    if combine:
+        out += [(f"offset={b:g},gamma={g:g}", {"offset": float(b), "gamma": float(g)})
+                for b in grid["offset"] for g in grid["gamma"]]
     return out
 
 
@@ -88,7 +97,7 @@ def main():
     import tifffile
     from config import MODALITIES, ChallengeConfig
     from dataset import eval_dataset
-    from official_metrics import METRIC_COLUMNS, official_metrics
+    from official_metrics import METRIC_COLUMNS, lmc_metrics, official_metrics
     from predict import WINDOWS, predict_tta
     from score_official import retry
     from unet import unet_from_checkpoint
@@ -109,13 +118,17 @@ def main():
     ap.add_argument("--gamma", type=float, nargs="*", default=DEFAULT_GRID["gamma"])
     ap.add_argument("--workers", type=int, default=4, help="threads for the settings of one image")
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--combine", action="store_true", help="also every offset and gamma pair")
+    ap.add_argument("--uint8", action="store_true", help="score round(255 p) as the container writes it")
+    ap.add_argument("--pred-cache", default=None, help="folder of <study>_<image_id>.npy ensemble predictions")
+    ap.add_argument("--lmc-only", action="store_true", help="only the organizers' evaluator columns (about 3x faster)")
     a = ap.parse_args()
     kw = {k: Path(v) for k, v in (("data_root", a.data_root), ("pairs_csv", a.pairs_csv)) if v}
     cfg = ChallengeConfig(**kw)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     models = [unet_from_checkpoint(torch.load(c, map_location=device, weights_only=False), device, len(MODALITIES) + 1)
               for c in a.checkpoint]
-    variants = variants_from({"tv": a.tv, "offset": a.offset, "gamma": a.gamma})
+    variants = variants_from({"tv": a.tv, "offset": a.offset, "gamma": a.gamma}, a.combine)
     ds = eval_dataset(cfg, a.split, a.heldout_json)
     idxs = range(len(ds)) if not a.subset else range(min(a.subset, len(ds)))
     out = Path(a.out)
@@ -128,9 +141,16 @@ def main():
         print(f"resuming with {len(done)} images already scored", flush=True)
     pool = ThreadPoolExecutor(max(1, a.workers))
 
-    def score(raw, p, name, settings):
+    def score(raw, p, name, settings, organelle):
+        q = apply_postprocess(p, settings)
+        if a.uint8:
+            q = np.round(q * 255.0).astype(np.uint8)
         r = {"variant": name}
-        r.update(official_metrics(raw, apply_postprocess(p, settings)))
+        if a.lmc_only:
+            r.update({c: np.nan for c in METRIC_COLUMNS})
+            r.update(lmc_metrics(organelle, raw, q))
+        else:
+            r.update(official_metrics(raw, q, organelle))
         return r
 
     for n, idx in enumerate(idxs):
@@ -138,18 +158,25 @@ def main():
         if (int(r.study), int(r.image_id)) in done:
             continue
         item = retry(lambda: ds[idx])
-        x = item["input"][None].to(device)
-        preds = []
-        for m in models:
-            mod = item["modality_id"] if getattr(m, "n_mod", 0) else None
-            preds.append(predict_tta(m, x, cfg.tile_size, a.overlap, mod=mod, window=a.window, n_tta=8 if a.tta else 1))
-        pred = np.mean(preds, axis=0)
+        cached = Path(a.pred_cache) / f"{int(r.study)}_{int(r.image_id)}.npy" if a.pred_cache else None
+        if cached is not None and cached.exists():
+            pred = np.load(cached).astype(np.float32)
+        else:
+            x = item["input"][None].to(device)
+            preds = []
+            for m in models:
+                mod = item["modality_id"] if getattr(m, "n_mod", 0) else None
+                preds.append(predict_tta(m, x, cfg.tile_size, a.overlap, mod=mod, window=a.window, n_tta=8 if a.tta else 1))
+            pred = np.mean(preds, axis=0)
+            if cached is not None:
+                cached.parent.mkdir(parents=True, exist_ok=True)
+                np.save(cached, pred.astype(np.float16))
         for k, organelle in enumerate(ORGANELLES):
             if not bool(item["observed"][k]):
                 continue
             path = cfg.data_root / f"Study_{int(r.study):02d}" / r[f"{organelle}_file"]
             raw = retry(lambda: tifffile.imread(path)).astype(np.float64)
-            for res in pool.map(lambda v: score(raw, pred[k], *v), variants):
+            for res in pool.map(lambda v: score(raw, pred[k], *v, organelle), variants):
                 rows.append({"study": int(r.study), "image_id": int(r.image_id), "modality": r.modality,
                              "organelle": organelle, **res})
         if (n + 1) % 20 == 0:
@@ -173,6 +200,7 @@ def main():
     macro = pd.DataFrame({"none": base.mean(), "selected per organelle": sel.mean()}).T
     macro.to_csv(out / "macro_postprocess.csv")
     info = {"checkpoints": a.checkpoint, "split": a.split, "heldout_json": a.heldout_json, "tta": a.tta,
+            "uint8": a.uint8, "pred_cache": a.pred_cache, "combine": a.combine,
             "window": a.window, "overlap": a.overlap, "n_images": len(set(zip(df.study, df.image_id))),
             "grid": {"tv": a.tv, "offset": a.offset, "gamma": a.gamma}, "chosen": chosen,
             "rule": "highest SSIM among settings with SSIM above and PCC not below the unchanged prediction",
