@@ -11,6 +11,7 @@ Markdown copies of the result comments posted on the follow-up task issue (itu-b
 | 5 | [05_item7_time_check_mock3.md](05_item7_time_check_mock3.md) | Item 7: time check on a T4, Mock 3 configuration and package, plan for the I2I CT denoising comment |
 | 6 | [06_remaining_items_runs.md](06_remaining_items_runs.md) | Remaining items: code and runs before the freeze, status of every item |
 | 7 | [07_results_since_29_nov.md](07_results_since_29_nov.md) | Results since 29 November: longer training, loss aligned with the metric, Mock 3 package check, final configuration |
+| 8 | [08_mock3_submission.md](08_mock3_submission.md) | Mock 3 on Grand Challenge: model upload, try-out, Best Focus Mock scores, corrected final phase dates |
 
 Week 1 work of this task that was posted on #323 before the move to #333 (collected in comment 2):
 
