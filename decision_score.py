@@ -17,6 +17,7 @@ Choose post-processing per organelle on held-out rows (the setting with the larg
 organelle's cells, else none), and check a plan on validation rows:
   python decision_score.py --std S42.csv S123.csv S456.csv --choose PP_HELDOUT.csv --out OUT
   python decision_score.py --std S42v.csv S123v.csv S456v.csv --check-plan OUT/plan.json PP_VAL.csv --out OUT_VAL
+The rows of mix_cached.py (a mix of two cached ensembles, settings such as mix=0.5,gamma=1.1) work the same way.
 """
 import argparse
 import json
@@ -169,8 +170,10 @@ def parse_variant(v):
 
 
 def variant_name(settings):
-    """Inverse of parse_variant, in the order postprocess.py writes the names."""
-    keys = [k for k in ("tv", "offset", "gamma") if k in settings]
+    """Inverse of parse_variant, in the order postprocess.py and mix_cached.py write the names."""
+    unknown = set(settings) - {"mix", "tv", "offset", "gamma"}
+    assert not unknown, f"unknown setting(s) {sorted(unknown)}"
+    keys = [k for k in ("mix", "tv", "offset", "gamma") if k in settings]
     return ",".join(f"{k}={settings[k]:g}" for k in keys)
 
 
