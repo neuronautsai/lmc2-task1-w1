@@ -16,7 +16,9 @@ import tifffile
 from config import ORGANELLES, ChallengeConfig
 from dataset import eval_dataset
 from metrics_gpu import official_metrics_gpu
-from official_metrics import METRIC_COLUMNS, official_metrics
+from official_metrics import METRIC_COLUMNS, X_COLUMNS, official_metrics
+
+METRIC_COLUMNS = (*METRIC_COLUMNS, *X_COLUMNS)
 from postprocess import apply_postprocess
 
 

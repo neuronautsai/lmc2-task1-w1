@@ -22,7 +22,7 @@ import torch
 import torch.nn.functional as F
 
 from config import ORGANELLES
-from official_metrics import LMC_KEYS, P_MAX, P_MIN
+from official_metrics import LMC_KEYS, P_MAX, P_MIN, X_COLUMNS
 
 DEV = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 F64 = torch.float64
@@ -84,16 +84,18 @@ def _lmc_from_normalized(organelle, g, p):
     rng = max(float(p.max() - p.min()), float(g.max() - g.min()))
     out = {"lmc_pcc": 0.0 if np.isnan(pcc) else pcc, "lmc_ssim": _ssim(g, p, rng),
            "lmc_mae": np.nan, "lmc_euc": np.nan, "lmc_cos": np.nan}
-    if any(x in str(organelle).lower() for x in ["nucleus", "mitochondria"]):
-        gf, pf = g.flatten(), p.flatten()
-        out["lmc_mae"] = float((gf - pf).abs().mean())
-        d2 = -2.0 * torch.dot(gf, pf) + torch.dot(gf, gf) + torch.dot(pf, pf)
-        out["lmc_euc"] = float(torch.sqrt(torch.clamp(d2, min=0.0)))
-        ng, np_ = torch.linalg.norm(gf), torch.linalg.norm(pf)
-        ng = ng if bool(ng != 0) else torch.ones_like(ng)
-        np_ = np_ if bool(np_ != 0) else torch.ones_like(np_)
-        cos = 1.0 - torch.dot(gf / ng, pf / np_)
-        out["lmc_cos"] = float(torch.clamp(cos, 0.0, 2.0).abs())
+    # the evaluator's distance formulas for every organelle (x_*), and as lmc_* where the evaluator computes them
+    gf, pf = g.flatten(), p.flatten()
+    d2 = -2.0 * torch.dot(gf, pf) + torch.dot(gf, gf) + torch.dot(pf, pf)
+    ng, np_ = torch.linalg.norm(gf), torch.linalg.norm(pf)
+    ng = ng if bool(ng != 0) else torch.ones_like(ng)
+    np_ = np_ if bool(np_ != 0) else torch.ones_like(np_)
+    cos = 1.0 - torch.dot(gf / ng, pf / np_)
+    x = {"x_mae": float((gf - pf).abs().mean()), "x_euc": float(torch.sqrt(torch.clamp(d2, min=0.0))),
+         "x_cos": float(torch.clamp(cos, 0.0, 2.0).abs())}
+    out.update(x)
+    if any(k in str(organelle).lower() for k in ["nucleus", "mitochondria"]):
+        out.update({"lmc_mae": x["x_mae"], "lmc_euc": x["x_euc"], "lmc_cos": x["x_cos"]})
     return out
 
 
@@ -118,7 +120,7 @@ def official_metrics_gpu(gt_raw, pred, organelle=None):
     if organelle:
         out.update(_lmc_from_normalized(organelle, g, p))
     else:
-        out.update({c: np.nan for c in LMC_KEYS.values()})
+        out.update({c: np.nan for c in (*LMC_KEYS.values(), *X_COLUMNS)})
     return out
 
 

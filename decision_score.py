@@ -1,10 +1,11 @@
 """Rank-aware decision score of #333 (review of 6 December, item 1), on the organizers' evaluator columns (lmc_*).
 
-The challenge ranks teams on 14 organelle and metric cells: SSIM, PCC, MAE, Euclidean and cosine distance for Nucleus
-and Mitochondria, SSIM and PCC for Tubulin and Actin. For a candidate against a reference, each cell gives
+The organizers' public evaluator computes 14 organelle and metric cells: SSIM, PCC, MAE, Euclidean and cosine distance
+for Nucleus and Mitochondria, SSIM and PCC for Tubulin and Actin. On the forum the organizers wrote that this year all 5
+metrics are used for all organelles (20 cells, --cells 20). For a candidate against a reference, each cell gives
     sign * (candidate mean - reference mean) / std,
 with sign -1 for MAE, Euclidean and cosine distance (lower is better) and std the standard deviation (ddof 1) of that
-cell over the three Run A seeds on the same split. The decision score is the mean over the 14 cells. A cell is the mean
+cell over the three Run A seeds on the same split. The decision score is the mean over the cells. A cell is the mean
 over the images where the organelle is observed. Candidate and reference are compared on the rows they share.
 
 Inputs are the per-image CSVs written by score_official.py (per_image_official_scores.csv) or postprocess.py
@@ -18,6 +19,7 @@ organelle's cells, else none), and check a plan on validation rows:
   python decision_score.py --std S42.csv S123.csv S456.csv --choose PP_HELDOUT.csv --out OUT
   python decision_score.py --std S42v.csv S123v.csv S456v.csv --check-plan OUT/plan.json PP_VAL.csv --out OUT_VAL
 The rows of mix_cached.py (a mix of two cached ensembles, settings such as mix=0.5,gamma=1.1) work the same way.
+--cells 20 scores all 5 metrics for all 4 organelles (see official_metrics.X_COLUMNS). The default stays 14.
 """
 import argparse
 import json
@@ -29,7 +31,24 @@ import pandas as pd
 from config import ORGANELLES
 
 ALL_METRICS = ("ssim", "pcc", "mae", "euc", "cos")
-CELLS = [(o, m) for o in ORGANELLES for m in (ALL_METRICS if o in ("Nucleus", "Mitochondria") else ("ssim", "pcc"))]
+CELLS14 = [(o, m) for o in ORGANELLES for m in (ALL_METRICS if o in ("Nucleus", "Mitochondria") else ("ssim", "pcc"))]
+CELLS20 = [(o, m) for o in ORGANELLES for m in ALL_METRICS]
+CELLS = CELLS14  # set by --cells
+FALLBACK_USED = set()
+
+
+def cell_values(df, o, m):
+    """lmc_* of the organizers' evaluator. For a distance of Tubulin or Actin (20 cells only) the evaluator gives nothing:
+    x_* (its formulas applied to every organelle), else off_* for rows written before x_* existed (same formulas on the
+    same normalization, see official_metrics.py)."""
+    d = df.loc[df.organelle == o]
+    if m in ("ssim", "pcc") or o in ("Nucleus", "Mitochondria"):
+        return d[f"lmc_{m}"]
+    if f"x_{m}" in d.columns and d[f"x_{m}"].notna().all():
+        return d[f"x_{m}"]
+    assert f"off_{m}" in d.columns and d[f"off_{m}"].notna().all(), f"no x_{m} or off_{m} values for {o}"
+    FALLBACK_USED.add(f"off_{m}")
+    return d[f"off_{m}"]
 SIGN = {"ssim": 1.0, "pcc": 1.0, "mae": -1.0, "euc": -1.0, "cos": -1.0}
 KEY = ["study", "image_id", "organelle"]
 
@@ -54,7 +73,7 @@ def load(src):
 def cell_means(df):
     out = {}
     for o, m in CELLS:
-        v = df.loc[df.organelle == o, f"lmc_{m}"]
+        v = cell_values(df, o, m)
         out[(o, m)] = float(v.mean()) if len(v) else np.nan
     return pd.Series(out)
 
@@ -111,14 +130,20 @@ def main():
     ap.add_argument("--check-plan", nargs=2, default=None, metavar=("PLAN", "PP_CSV"),
                     help="score a plan's settings per organelle on another split")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--cells", type=int, choices=[14, 20], default=14,
+                    help="14: the ranked cells of the public evaluator (default). 20: all 5 metrics for all 4 organelles, as "
+                         "the organizers announced for this edition on the forum")
     a = ap.parse_args()
+    global CELLS
+    CELLS = CELLS20 if a.cells == 20 else CELLS14
+    print(f"decision score over {len(CELLS)} cells")
     std, n_std = seed_std(a.std)
     print(f"Run A seed std per cell ({n_std} shared rows):")
     print(pd.Series(std.values, index=[f"{o} {m}" for o, m in std.index]).round(5).to_string())
     out = Path(a.out) if a.out else None
     if out:
         out.mkdir(parents=True, exist_ok=True)
-    result = {"std_sources": a.std, "std": {f"{o} {m}": float(std[(o, m)]) for o, m in CELLS}}
+    result = {"cells": a.cells, "std_sources": a.std, "std": {f"{o} {m}": float(std[(o, m)]) for o, m in CELLS}}
 
     if a.reference:
         rname, rsrc = a.reference.split("=", 1)
@@ -160,6 +185,9 @@ def main():
                                 "total": float(sum(check.values()))}
         if out:
             con.to_csv(out / "contribution.csv", index=False)
+    if FALLBACK_USED:
+        print("Tubulin and Actin distances from", sorted(FALLBACK_USED), "in rows without x_* columns")
+    result["fallback_columns"] = sorted(FALLBACK_USED)
     if out:
         json.dump(result, open(out / "decision_score.json", "w"), indent=2)
 

@@ -27,6 +27,11 @@ P_MIN, P_MAX = 2.0, 99.8
 METRIC_COLUMNS = ("off_pcc", "off_ssim_dr1", "off_ssim_drjoint", "off_mae", "off_cos", "off_euc",
                   "lmc_ssim", "lmc_pcc", "lmc_mae", "lmc_euc", "lmc_cos")
 LMC_KEYS = {"SSIM": "lmc_ssim", "PCC": "lmc_pcc", "MAE": "lmc_mae", "E_dist": "lmc_euc", "C_dist": "lmc_cos"}
+# x_*: the evaluator's MAE, Euclidean and cosine distance formulas applied to every organelle. The organizers wrote on
+# the forum (topic "Evaluation metrics and normalization") that this year the 5 metrics are used for all organelles,
+# while their public evaluator computes the three distances for Nucleus and Mitochondria only. For those two organelles
+# x_* equals lmc_*. decision_score.py --cells 20 uses them for Tubulin and Actin.
+X_COLUMNS = ("x_mae", "x_euc", "x_cos")
 
 
 def _silent(*args, **kwargs):
@@ -35,11 +40,19 @@ def _silent(*args, **kwargs):
 
 def lmc_metrics(organelle, gt_raw, pred):
     """The organizers' get_img_metrics (lmc_official_metrics.py), its prints silenced. organelle: any case, for
-    example "Nucleus". Returns the lmc_* columns, NaN where the evaluator returns nothing."""
+    example "Nucleus". Returns the lmc_* columns, NaN where the evaluator returns nothing, and the x_* columns."""
     import lmc_official_metrics as lmc
+    from sklearn.metrics import mean_absolute_error
+    from sklearn.metrics.pairwise import cosine_distances, euclidean_distances
     lmc.print = _silent  # module-level name shadows the builtin inside the evaluator, thread-safe unlike redirect_stdout
-    res = lmc.get_img_metrics(str(organelle).lower(), np.asarray(gt_raw), np.asarray(pred))
-    return {col: float(res[k]) if k in res else np.nan for k, col in LMC_KEYS.items()}
+    gt_raw, pred = np.asarray(gt_raw), np.asarray(pred)
+    res = lmc.get_img_metrics(str(organelle).lower(), gt_raw, pred)
+    out = {col: float(res[k]) if k in res else np.nan for k, col in LMC_KEYS.items()}
+    g, p = lmc.percentile_normalization(gt_raw), lmc.percentile_normalization(pred)
+    g1, p1 = g.ravel().reshape(1, -1), p.ravel().reshape(1, -1)
+    out.update({"x_mae": float(mean_absolute_error(g, p)), "x_euc": float(euclidean_distances(g1, p1)[0, 0]),
+                "x_cos": float(np.abs(cosine_distances(g1, p1)[0, 0]))})
+    return out
 
 
 def percentile_normalization(image, pmin=P_MIN, pmax=P_MAX):
@@ -65,5 +78,6 @@ def official_metrics(gt_raw, pred, organelle=None):
     cos = np.nan if (ng == 0 or npred == 0) else 1.0 - float(gf @ pf) / (ng * npred)
     out = {"off_pcc": pcc, "off_ssim_dr1": ssim_dr1, "off_ssim_drjoint": ssim_drjoint,
            "off_mae": float(np.abs(gf - pf).mean()), "off_cos": cos, "off_euc": float(np.linalg.norm(gf - pf))}
-    out.update(lmc_metrics(organelle, gt_raw, pred) if organelle else {c: np.nan for c in LMC_KEYS.values()})
+    out.update(lmc_metrics(organelle, gt_raw, pred) if organelle
+               else {c: np.nan for c in (*LMC_KEYS.values(), *X_COLUMNS)})
     return out
