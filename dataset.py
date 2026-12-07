@@ -66,6 +66,16 @@ class LMC2Dataset(Dataset):
                                  "train_prepared_dir, or read the raw TIFFs.")
         self._rng = None
         self._rng_key = None
+        self.focus_k = None
+        if train and cfg.focus_aug_p > 0:
+            if self.pdir is None or cfg.focus_dir is None:
+                raise ValueError("focus_aug_p needs a prepared folder and focus_dir (focus_slices.py build)")
+            idx = pd.read_csv(cfg.focus_dir / "focus_index.csv")
+            self.focus_k = dict(zip(idx.stem, idx.k))
+            missing = [f"{int(s):02d}_{int(i):05d}" for s, i in zip(self.df.study, self.df.image_id)
+                       if f"{int(s):02d}_{int(i):05d}" not in self.focus_k]
+            if missing:
+                raise ValueError(f"{len(missing)} training images not in {cfg.focus_dir}/focus_index.csv, first {missing[:3]}")
 
     def set_epoch(self, epoch):
         self.epoch = epoch
@@ -108,20 +118,24 @@ class LMC2Dataset(Dataset):
         k = int(self.rng.integers(0, 4))
         return np.rot90(x, k, axes=(1, 2)).copy(), np.rot90(y, k, axes=(1, 2)).copy()
 
-    def _augment_prepared(self, arr, extra=None):
+    def _augment_prepared(self, arr, extra=None, focus=None):
         """Same random draws as _augment, but only the crop is read from the memory-mapped array. extra: optional
-        (H, W) extra input channel (BM3D), cropped and transformed together with the input."""
+        (H, W) extra input channel (BM3D), cropped and transformed together with the input. focus: optional (K, H, W)
+        off-focus input slices; with probability cfg.focus_aug_p one of them replaces the input (no draw without it)."""
+        src = None
+        if focus is not None and self.rng.random() < self.cfg.focus_aug_p:
+            src = focus[int(self.rng.integers(0, focus.shape[0]))]
         size = self.cfg.patch_size
         h, w = arr.shape[-2:]
         if h < size or w < size:
-            x = arr[:1].astype(np.float32)
+            x = (arr[:1] if src is None else np.asarray(src)[None]).astype(np.float32)
             if extra is not None:
                 x = np.concatenate([x, np.asarray(extra, dtype=np.float32)[None]])
             return self._augment(x, arr[1:].astype(np.float32))
         i = int(self.rng.integers(0, h - size + 1))
         j = int(self.rng.integers(0, w - size + 1))
         crop = np.asarray(arr[:, i:i + size, j:j + size], dtype=np.float32)
-        x = crop[:1]
+        x = crop[:1] if src is None else np.asarray(src[i:i + size, j:j + size], dtype=np.float32)[None]
         if extra is not None:
             x = np.concatenate([x, np.asarray(extra[i:i + size, j:j + size], dtype=np.float32)[None]])
         return self._flip_rotate(x, crop[1:])
@@ -142,8 +156,12 @@ class LMC2Dataset(Dataset):
         assert arr.ndim == 3 and arr.shape[0] == 1 + len(ORGANELLES), f"bad prepared array {arr.shape}"
         extra = self._extra(stem)
         observed = np.array([bool(r[f"{o}_obs"]) for o in ORGANELLES])
+        focus = None
+        if self.train and self.focus_k is not None and self.focus_k.get(stem, 0) > 0:
+            focus = np.load(self.cfg.focus_dir / f"{stem}_focus.npy", mmap_mode="r")
+            assert focus.shape[1:] == arr.shape[1:], f"focus slices of {stem} have shape {focus.shape}, input {arr.shape}"
         if self.train:
-            crops = [self._augment_prepared(arr, extra) for _ in range(self.cfg.crops_per_image)]
+            crops = [self._augment_prepared(arr, extra, focus) for _ in range(self.cfg.crops_per_image)]
             x = np.stack([c[0] for c in crops])
             y = np.stack([c[1] for c in crops])
         else:
