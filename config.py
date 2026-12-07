@@ -63,6 +63,10 @@ class ChallengeConfig:
     extra_input: str = ""  # "bm3d": a BM3D-denoised copy of the input as a second input channel (item 11)
     extra_input_dir: Path | None = None  # folder of <prepared stem>_bm3d.npy written by bm3d_input.py build
     init_from: str = ""  # checkpoint whose model weights start the training (continuation at a lower learning rate, #333)
+    # focus augmentation (#333 review of 6 December, item 5): with probability focus_aug_p a training crop takes its input
+    # from a transmitted-light slice off best focus (focus_slices.py build), the targets stay at best focus. 0 = off.
+    focus_aug_p: float = 0.0
+    focus_dir: Path | None = None  # folder of <prepared stem>_focus.npy and focus_index.csv written by focus_slices.py
 
 
 def declared_rule(cfg):
