@@ -51,7 +51,7 @@ from unet import build_model
 
 SPLIT_MANIFEST = Path(os.environ.get("LMC2_SPLIT_MANIFEST", Path(__file__).resolve().parent / "results" / "split_manifest.csv"))
 
-PATH_FIELDS = ("data_root", "pairs_csv", "output_dir", "prepared_dir", "train_prepared_dir", "extra_input_dir")
+PATH_FIELDS = ("data_root", "pairs_csv", "output_dir", "prepared_dir", "train_prepared_dir", "extra_input_dir", "focus_dir")
 
 
 def observed_channel_l1(prediction, target, observed):
@@ -236,6 +236,8 @@ def main():
     ap.add_argument("--extra-input", choices=["none", "bm3d"], default=None)
     ap.add_argument("--extra-input-dir", default=None, help="folder written by bm3d_input.py build")
     ap.add_argument("--init-from", default=None, help="checkpoint whose model weights start the training")
+    ap.add_argument("--focus-aug-p", type=float, default=None, help="probability of an off-focus input slice per crop")
+    ap.add_argument("--focus-dir", default=None, help="folder written by focus_slices.py build")
     a = ap.parse_args()
 
     over = {k: v for k, v in dict(
@@ -253,7 +255,8 @@ def main():
         pcc_weight=a.pcc_weight, loss_term_organelles=a.loss_term_organelles, select_on=a.select_on,
         heldout_frac=a.heldout_frac, ema_decay=a.ema_decay, ssl_checkpoint=a.ssl_checkpoint,
         extra_input=None if a.extra_input is None else ("" if a.extra_input == "none" else a.extra_input),
-        extra_input_dir=Path(a.extra_input_dir) if a.extra_input_dir else None, init_from=a.init_from).items() if v is not None}
+        extra_input_dir=Path(a.extra_input_dir) if a.extra_input_dir else None, init_from=a.init_from,
+        focus_aug_p=a.focus_aug_p, focus_dir=Path(a.focus_dir) if a.focus_dir else None).items() if v is not None}
     base_cfg = config_from(a.config_from) if a.config_from else ChallengeConfig()
     if a.prepared_dir and a.prepared_dir.lower() == "none":
         over["prepared_dir"] = None  # read the raw TIFFs even if the copied config names a prepared folder
