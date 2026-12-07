@@ -21,6 +21,7 @@ The lmc_* columns come from the organizers' own evaluator (lmc_official_metrics.
 
 Container path (#333 review of 6 December): --postprocess PLAN.json applies a per-organelle plan (postprocess.py
 format) to every variant, and --uint8 then writes round(255 p) as the container does, so the written file is scored.
+--gpu-metrics computes the same columns with torch on the GPU (metrics_gpu.py, checked by verify_gpu_metrics.py).
 --pred-cache DIR saves the ensemble prediction (float16, before post-processing) of every image as
 DIR/<study>_<image_id>.npy, which postprocess.py --pred-cache reads instead of predicting again.
 """
@@ -88,7 +89,12 @@ def main():
     ap.add_argument("--postprocess", default=None, help="per-organelle plan JSON applied to every variant")
     ap.add_argument("--uint8", action="store_true", help="score round(255 p) as the container writes it")
     ap.add_argument("--pred-cache", default=None, help="save the ensemble prediction of each image here (float16)")
+    ap.add_argument("--gpu-metrics", action="store_true", help="same metrics computed with torch on the GPU (metrics_gpu.py)")
     a = ap.parse_args()
+    if a.gpu_metrics:
+        from metrics_gpu import official_metrics_gpu as metric_fn, score_image_gpu as proxy_fn
+    else:
+        metric_fn, proxy_fn = official_metrics, score_image
     plan = check_plan(json.load(open(a.postprocess))) if a.postprocess else {}
     kw = {}
     if a.data_root:
@@ -169,7 +175,7 @@ def main():
                 raws[k] = retry(lambda: tifffile.imread(path)).astype(np.float64)
         for v in variants:
             pred = written[v]
-            proxy = {x_["organelle"]: x_ for x_ in score_image(np.asarray(pred, dtype=np.float32) / (255.0 if a.uint8 else 1.0),
+            proxy = {x_["organelle"]: x_ for x_ in proxy_fn(np.asarray(pred, dtype=np.float32) / (255.0 if a.uint8 else 1.0),
                                                                 item["target"].numpy(), obs)}
             for k, organelle in enumerate(ORGANELLES):
                 if not obs[k]:
@@ -178,7 +184,7 @@ def main():
                 assert raw.shape == pred[k].shape, f"shape mismatch {r.study} {r.image_id} {organelle}"
                 row = {"study": int(r.study), "image_id": int(r.image_id), "modality": r.modality, "organelle": organelle,
                        "proxy_ssim": proxy[organelle]["ssim"], "proxy_pcc": proxy[organelle]["pcc"]}
-                row.update(official_metrics(raw, pred[k], organelle))
+                row.update(metric_fn(raw, pred[k], organelle))
                 rows[v].append(row)
                 if len(raw_keep[v]) < 5:
                     raw_keep[v].append(raw)
@@ -214,7 +220,7 @@ def main():
                 "modality_label": a.modality_label if uses_mod else "not used",
                 "epoch": epochs[members[0]] if not is_ens else [epochs[i] for i in members],
                 "window": a.window, "overlap": overlap, "tta": a.tta, "split": a.split, "heldout_json": a.heldout_json,
-                "postprocess": plan, "uint8": a.uint8,
+                "postprocess": plan, "uint8": a.uint8, "gpu_metrics": a.gpu_metrics,
                 "n_images": len(idxs), "n_rows": len(df),
                 "macro_over_organelles": macro, "undefined_counts": undefined,
                 "max_abs_change_under_affine_rescaling_of_prediction": inv,

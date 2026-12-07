@@ -18,7 +18,7 @@ is made on the reported images.
 Review of 6 December (#333 items 1 and 2): every row also carries the organizers' evaluator columns (lmc_*), --uint8
 scores round(255 p) as the container writes it, --combine adds every offset and gamma pair (a black point plus gamma),
 and --pred-cache DIR reads the ensemble prediction saved by score_official.py --pred-cache (or saves it there) so the
-models run once per image. The choice for the final plan is made with decision_score.py on the held-out rows, the
+models run once per image. --gpu-metrics computes the same columns with torch on the GPU (metrics_gpu.py). The choice for the final plan is made with decision_score.py on the held-out rows, the
 built-in SSIM and PCC rule is kept only for comparison with record 04.
 
 Usage:
@@ -122,7 +122,12 @@ def main():
     ap.add_argument("--uint8", action="store_true", help="score round(255 p) as the container writes it")
     ap.add_argument("--pred-cache", default=None, help="folder of <study>_<image_id>.npy ensemble predictions")
     ap.add_argument("--lmc-only", action="store_true", help="only the organizers' evaluator columns (about 3x faster)")
+    ap.add_argument("--gpu-metrics", action="store_true", help="same metrics computed with torch on the GPU (metrics_gpu.py)")
     a = ap.parse_args()
+    if a.gpu_metrics:
+        from metrics_gpu import lmc_metrics_gpu as lmc_fn, official_metrics_gpu as off_fn
+    else:
+        lmc_fn, off_fn = lmc_metrics, official_metrics
     kw = {k: Path(v) for k, v in (("data_root", a.data_root), ("pairs_csv", a.pairs_csv)) if v}
     cfg = ChallengeConfig(**kw)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -148,9 +153,9 @@ def main():
         r = {"variant": name}
         if a.lmc_only:
             r.update({c: np.nan for c in METRIC_COLUMNS})
-            r.update(lmc_metrics(organelle, raw, q))
+            r.update(lmc_fn(organelle, raw, q))
         else:
-            r.update(official_metrics(raw, q, organelle))
+            r.update(off_fn(raw, q, organelle))
         return r
 
     for n, idx in enumerate(idxs):
@@ -200,7 +205,7 @@ def main():
     macro = pd.DataFrame({"none": base.mean(), "selected per organelle": sel.mean()}).T
     macro.to_csv(out / "macro_postprocess.csv")
     info = {"checkpoints": a.checkpoint, "split": a.split, "heldout_json": a.heldout_json, "tta": a.tta,
-            "uint8": a.uint8, "pred_cache": a.pred_cache, "combine": a.combine,
+            "uint8": a.uint8, "pred_cache": a.pred_cache, "combine": a.combine, "gpu_metrics": a.gpu_metrics,
             "window": a.window, "overlap": a.overlap, "n_images": len(set(zip(df.study, df.image_id))),
             "grid": {"tv": a.tv, "offset": a.offset, "gamma": a.gamma}, "chosen": chosen,
             "rule": "highest SSIM among settings with SSIM above and PCC not below the unchanged prediction",
