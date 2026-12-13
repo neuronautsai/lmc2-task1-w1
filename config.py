@@ -67,6 +67,12 @@ class ChallengeConfig:
     # from a transmitted-light slice off best focus (focus_slices.py build), the targets stay at best focus. 0 = off.
     focus_aug_p: float = 0.0
     focus_dir: Path | None = None  # folder of <prepared stem>_focus.npy and focus_index.csv written by focus_slices.py
+    # review of 6 December, remaining items. Defaults keep the earlier behaviour.
+    balanced_sampling: str = ""  # "organelle": training images drawn with weight 1 / (images observing the organelle),
+    # averaged over the organelles each image observes, so Tubulin and Actin images are drawn as often as the others
+    train_organelles: str = ""  # comma list (e.g. "Tubulin,Actin"): specialist model, trained, selected and saved on
+    # these organelles only (loss masked to them, images without any of them left out). "" = all four
+    keep_top_k: int = 0  # > 0 keeps the k best checkpoints by the selection rule as top_<epoch>.pt (average_checkpoints.py)
 
 
 def declared_rule(cfg):

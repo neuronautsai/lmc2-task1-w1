@@ -23,6 +23,13 @@ only what is passed on the command line. run_info.json records the package and C
   --init-from RUN/best.pt            start from the model weights of an earlier checkpoint with a fresh optimizer, for
                                      longer training at a lower learning rate. Usually with --config-from RUN/best.pt,
                                      --lr and --epochs (the epochs of the continuation).
+Review of 6 December, remaining items:
+  --crops-per-image 1 --patch-size 512   larger crops with the same number of pixels per step as 4 crops of 256 px
+  --balanced-sampling organelle      draw training images with weight 1 / (images observing the organelle), averaged
+                                     over the organelles of the image
+  --train-organelles Tubulin,Actin   specialist model: loss, held-out selection and the images used limited to these
+  --keep-top-k 3                     keep the 3 best checkpoints by the selection rule (top_<epoch>.pt) for
+                                     average_checkpoints.py
 """
 import argparse
 import copy
@@ -126,9 +133,9 @@ def heldout_groups(cfg, train_df):
     return sorted(set(groups.iloc[hold]))
 
 
-def official_select_scores(model, ds, idxs, cfg, device, cache):
+def official_select_scores(model, ds, idxs, cfg, device, cache, organelles=ORGANELLES):
     """Official-style SSIM (data range 1) and PCC per observed organelle on full images, Hann tiling with 128 px overlap.
-    Raw targets are read once and kept in cache (dict)."""
+    Raw targets are read once and kept in cache (dict). organelles: the organelles that are scored."""
     from skimage.metrics import structural_similarity
     import tifffile
     model.eval()
@@ -140,7 +147,7 @@ def official_select_scores(model, ds, idxs, cfg, device, cache):
         with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
             pred = predict_full(model, x, cfg.tile_size, 128, window="hann")
         for k, o in enumerate(ORGANELLES):
-            if not bool(r[f"{o}_obs"]):
+            if o not in organelles or not bool(r[f"{o}_obs"]):
                 continue
             key = (int(r.study), int(r.image_id), o)
             if key not in cache:
@@ -154,6 +161,39 @@ def official_select_scores(model, ds, idxs, cfg, device, cache):
     df = pd.DataFrame(rows)
     per_org = df.groupby("organelle")[["ssim", "pcc"]].mean()
     return float(per_org.ssim.mean()), float(per_org.pcc.mean())
+
+
+def parse_organelles(text):
+    names = [o.strip() for o in (text or "").split(",") if o.strip()]
+    bad = [o for o in names if o not in ORGANELLES]
+    if bad:
+        raise SystemExit(f"unknown organelle(s) {bad}, expected some of {ORGANELLES}")
+    return names
+
+
+def organelle_balance_weights(df):
+    """Sampling weight per image: mean over the organelles it observes of 1 / (number of images observing that organelle)."""
+    obs = df[[f"{o}_obs" for o in ORGANELLES]].to_numpy().astype(bool)
+    counts = obs.sum(axis=0)
+    inv = np.where(counts > 0, 1.0 / np.maximum(counts, 1), 0.0)
+    w = (obs * inv[None, :]).sum(axis=1) / np.maximum(obs.sum(axis=1), 1)
+    assert (w > 0).all(), "an image without observed organelles cannot be sampled"
+    return w / w.sum()
+
+
+def update_top_k(out, top, k, crit, epoch, state):
+    """Keep the k best checkpoints (higher crit is better) as top_<epoch>.pt. top: list of [crit, epoch], updated in place."""
+    if k <= 0 or not np.isfinite(crit):
+        return top
+    if len(top) < k or crit > min(c for c, _ in top):
+        torch.save(state, out / f"top_{epoch:03d}.pt")
+        top.append([float(crit), int(epoch)])
+        top.sort(key=lambda t: (-t[0], t[1]))
+        for _, e in top[k:]:
+            (out / f"top_{e:03d}.pt").unlink(missing_ok=True)
+        del top[k:]
+    json.dump([{"crit": c, "epoch": e, "file": f"top_{e:03d}.pt"} for c, e in top], open(out / "top_k.json", "w"), indent=2)
+    return top
 
 
 def set_seed(seed):
@@ -238,6 +278,10 @@ def main():
     ap.add_argument("--init-from", default=None, help="checkpoint whose model weights start the training")
     ap.add_argument("--focus-aug-p", type=float, default=None, help="probability of an off-focus input slice per crop")
     ap.add_argument("--focus-dir", default=None, help="folder written by focus_slices.py build")
+    ap.add_argument("--crops-per-image", type=int, default=None)
+    ap.add_argument("--balanced-sampling", choices=["none", "organelle"], default=None)
+    ap.add_argument("--train-organelles", default=None, help='specialist on these organelles, e.g. "Tubulin,Actin"')
+    ap.add_argument("--keep-top-k", type=int, default=None, help="keep the k best checkpoints as top_<epoch>.pt")
     a = ap.parse_args()
 
     over = {k: v for k, v in dict(
@@ -256,7 +300,10 @@ def main():
         heldout_frac=a.heldout_frac, ema_decay=a.ema_decay, ssl_checkpoint=a.ssl_checkpoint,
         extra_input=None if a.extra_input is None else ("" if a.extra_input == "none" else a.extra_input),
         extra_input_dir=Path(a.extra_input_dir) if a.extra_input_dir else None, init_from=a.init_from,
-        focus_aug_p=a.focus_aug_p, focus_dir=Path(a.focus_dir) if a.focus_dir else None).items() if v is not None}
+        focus_aug_p=a.focus_aug_p, focus_dir=Path(a.focus_dir) if a.focus_dir else None,
+        crops_per_image=a.crops_per_image,
+        balanced_sampling=None if a.balanced_sampling is None else ("" if a.balanced_sampling == "none" else a.balanced_sampling),
+        train_organelles=a.train_organelles, keep_top_k=a.keep_top_k).items() if v is not None}
     base_cfg = config_from(a.config_from) if a.config_from else ChallengeConfig()
     if a.prepared_dir and a.prepared_dir.lower() == "none":
         over["prepared_dir"] = None  # read the raw TIFFs even if the copied config names a prepared folder
@@ -285,6 +332,17 @@ def main():
         json.dump({"groups": held, "studies": held_studies, "images": len(sel_ds), "scored_per_epoch": len(sel_idx)},
                   open(out / "heldout_studies.json", "w"), indent=2)
         print(f"held-out groups {held} | studies {held_studies} | images {len(sel_ds)} | scored per epoch {len(sel_idx)}")
+    train_orgs = parse_organelles(cfg.train_organelles) or list(ORGANELLES)
+    if len(train_orgs) < len(ORGANELLES):
+        has = lambda df: df[[f"{o}_obs" for o in train_orgs]].to_numpy().any(axis=1)
+        n0 = len(train_ds.df)
+        train_ds.df = train_ds.df[has(train_ds.df)].reset_index(drop=True)
+        if sel_ds is not None:
+            sel_ds.df = sel_ds.df[has(sel_ds.df)].reset_index(drop=True)
+            rng_h = np.random.default_rng(42)
+            sel_idx = sorted(rng_h.choice(len(sel_ds), size=min(cfg.val_subset, len(sel_ds)), replace=False).tolist())
+        print(f"specialist on {train_orgs}: {len(train_ds.df)} of {n0} training images observe at least one of them"
+              + (f", {len(sel_idx)} held-out images scored per epoch" if sel_ds is not None else ""))
     if a.overfit_n:
         keep = np.linspace(0, len(train_ds.df) - 1, a.overfit_n).astype(int)
         train_ds.df = train_ds.df.iloc[keep].reset_index(drop=True)
@@ -297,8 +355,20 @@ def main():
         val_idx = sorted(rng.choice(len(val_ds), size=min(cfg.val_subset, len(val_ds)), replace=False).tolist())
     print(f"device {device} | train images {len(train_ds)} | val images {len(val_ds)} | val subset {len(val_idx)}")
 
-    loader = DataLoader(train_ds, batch_size=cfg.batch_size, shuffle=True, num_workers=cfg.num_workers,
-                        drop_last=len(train_ds) >= cfg.batch_size,
+    sampler = None
+    if cfg.balanced_sampling == "organelle":
+        from torch.utils.data import WeightedRandomSampler
+        w = organelle_balance_weights(train_ds.df)
+        sampler = WeightedRandomSampler(torch.as_tensor(w, dtype=torch.double), num_samples=len(train_ds), replacement=True,
+                                        generator=torch.Generator().manual_seed(cfg.seed))
+        obs = train_ds.df[[f"{o}_obs" for o in ORGANELLES]].to_numpy().astype(bool)
+        print("balanced sampling: expected share of drawn images observing each organelle",
+              {o: round(float(w[obs[:, k]].sum()), 3) for k, o in enumerate(ORGANELLES)},
+              "| uniform", {o: round(float(obs[:, k].mean()), 3) for k, o in enumerate(ORGANELLES)})
+    elif cfg.balanced_sampling:
+        raise SystemExit(f"unknown balanced_sampling {cfg.balanced_sampling!r}")
+    loader = DataLoader(train_ds, batch_size=cfg.batch_size, shuffle=sampler is None, sampler=sampler,
+                        num_workers=cfg.num_workers, drop_last=len(train_ds) >= cfg.batch_size,
                         generator=torch.Generator().manual_seed(cfg.seed))
     n_mod = (len(MODALITIES) + 1) if cfg.modality_mode == "film" else 0
     if cfg.arch == "smp" and n_mod:
@@ -329,6 +399,7 @@ def main():
     if ema is not None:
         for p_ in ema.parameters():
             p_.requires_grad_(False)
+    org_mask = None if len(train_orgs) == len(ORGANELLES) else torch.tensor([o in train_orgs for o in ORGANELLES])
     term_mask = None
     if cfg.loss_term_organelles:
         names = [o.strip() for o in cfg.loss_term_organelles.split(",") if o.strip()]
@@ -340,6 +411,7 @@ def main():
     history, best, best_epoch = [], -1.0, -1
     best_mean, best_mean_epoch = -1.0, -1  # second rule: mean of macro SSIM and PCC (best_mean.pt)
     start_epoch, elapsed_before = 0, 0.0
+    top = []
     last_path = out / "last.pt"
     if a.resume and last_path.exists():
         ck = torch.load(last_path, map_location=device)
@@ -356,6 +428,7 @@ def main():
             ema.load_state_dict(ck["ema"])
         start_epoch, history = ck["epoch"], ck["history"]
         best, best_epoch, elapsed_before = ck["best"], ck["best_epoch"], ck["elapsed"]
+        top = ck.get("top", [])
         if "best_mean" in ck:
             best_mean, best_mean_epoch = ck["best_mean"], ck["best_mean_epoch"]
         else:  # last.pt from before best_mean existed: the rule is rebuilt from the history, best_mean.pt is not
@@ -381,7 +454,10 @@ def main():
         for batch in tqdm(loader, desc=f"epoch {epoch + 1}/{cfg.epochs}", leave=False):
             x = batch["input"].flatten(0, 1).to(device, non_blocking=True)
             y = batch["target"].flatten(0, 1).to(device, non_blocking=True)
-            obs = batch["observed"].repeat_interleave(K, dim=0).to(device)
+            obs = batch["observed"]
+            if org_mask is not None:
+                obs = obs & org_mask[None, :]
+            obs = obs.repeat_interleave(K, dim=0).to(device)
             mod = None
             if n_mod:
                 ids = batch["modality_id"].numpy().copy()
@@ -402,10 +478,10 @@ def main():
             losses.append(loss.item())
         net = ema if ema is not None else model  # the weights that are evaluated and saved as best
         if sel_ds is not None:
-            m_ssim, m_pcc = official_select_scores(net, sel_ds, sel_idx, cfg, device, sel_cache)
+            m_ssim, m_pcc = official_select_scores(net, sel_ds, sel_idx, cfg, device, sel_cache, train_orgs)
         else:
             df, _ = evaluate_model(net, val_ds, cfg, device, val_idx)
-            m_ssim, m_pcc, _ = macro(df)
+            m_ssim, m_pcc, _ = macro(df[df.organelle.isin(train_orgs)])
         row = {"epoch": epoch + 1, "lr": opt.param_groups[-1]["lr"], "train_loss": float(np.mean(losses)), "val_macro_ssim": m_ssim,
                "val_macro_pcc": m_pcc, "elapsed_s": time.time() - t_start}
         history.append(row)
@@ -417,13 +493,15 @@ def main():
         if crit > best:
             best, best_epoch = crit, epoch + 1
             torch.save({"model": net.state_dict(), "epoch": epoch + 1, "cfg": cfg_dict}, out / "best.pt")
+        top = update_top_k(out, top, cfg.keep_top_k, crit, epoch + 1,
+                           {"model": net.state_dict(), "epoch": epoch + 1, "cfg": cfg_dict})
         if m_mean > best_mean:
             best_mean, best_mean_epoch = m_mean, epoch + 1
             torch.save({"model": net.state_dict(), "epoch": epoch + 1, "cfg": cfg_dict}, out / "best_mean.pt")
         torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "epoch": epoch + 1, "cfg": cfg_dict,
                     **({"ema": ema.state_dict()} if ema is not None else {}),
                     "history": json.loads(json.dumps(history, default=float)), "best": float(best), "best_epoch": best_epoch, "best_mean": float(best_mean),
-                    "best_mean_epoch": best_mean_epoch, "elapsed": row["elapsed_s"]},
+                    "best_mean_epoch": best_mean_epoch, "elapsed": row["elapsed_s"], "top": top},
                    last_path)
     train_time = time.time() - t_start
 
