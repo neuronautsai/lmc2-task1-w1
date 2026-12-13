@@ -14,6 +14,7 @@ Markdown copies of the result comments posted on the follow-up task issue (itu-b
 | 8 | [08_mock3_submission.md](08_mock3_submission.md) | Mock 3 on Grand Challenge: model upload, try-out, Best Focus Mock scores, corrected final phase dates |
 | 9 | [09_review_items1_2_seed456.md](09_review_items1_2_seed456.md) | Review of 6 December, items 1 and 2: held-out decision score, post-processing plan, Mock 3 plan, item 4 loss seed 456, GPU metrics |
 | 10 | [10_forum_focus_metrics_status.md](10_forum_focus_metrics_status.md) | Review of 6 December, items 5 and 10: forum answers on focal plane, dates and metrics, focus augmentation code, 20-cell decision score, step 10 status |
+| 11 | [11_review_items2_3_validation_mix.md](11_review_items2_3_validation_mix.md) | Review of 6 December, items 2 and 3: gamma plan on the validation split, item 4 ensemble, mixture weights chosen on the held-out studies and checked on the validation split, GPU check |
 
 Week 1 work of this task that was posted on #323 before the move to #333 (collected in comment 2):
 
