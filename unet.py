@@ -70,6 +70,14 @@ class UNet(nn.Module):
         return x if self.out_act == "linear" else torch.sigmoid(x)
 
 
+class _Float32Conv(nn.Conv2d):
+    """nn.Conv2d that always runs in float32 outside autocast (same parameters and state_dict keys)."""
+
+    def forward(self, x):
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            return super().forward(x.float())
+
+
 class SmpUNet(nn.Module):
     """U-Net decoder on a pretrained encoder from segmentation_models_pytorch (#333 item 2), one input channel (smp adapts
     the first convolution by summing its weights over the RGB channels), four outputs, same output activation rule as
@@ -81,6 +89,13 @@ class SmpUNet(nn.Module):
         if out_act not in ("sigmoid", "linear"):
             raise ValueError(f"unknown out_act {out_act!r}")
         self.net = smp.Unet(encoder_name=encoder_name, encoder_weights=encoder_weights, in_channels=in_ch, classes=4)
+        if "convnext" in encoder_name:
+            # On the Colab T4 the first ConvNeXt run stopped in a depthwise 7x7 convolution under bfloat16 autocast with
+            # "GET was unable to find an engine to execute this computation". These convolutions run in float32 outside
+            # autocast, everything else is unchanged (#333 step 12).
+            for m in self.net.encoder.modules():
+                if type(m) is nn.Conv2d and m.groups > 1 and m.groups == m.in_channels:
+                    m.__class__ = _Float32Conv
         self.out_act = out_act
         if out_act == "linear":
             self.register_buffer("linear_head", torch.ones(1))
