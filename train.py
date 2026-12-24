@@ -30,6 +30,11 @@ Review of 6 December, remaining items:
   --train-organelles Tubulin,Actin   specialist model: loss, held-out selection and the images used limited to these
   --keep-top-k 3                     keep the 3 best checkpoints by the selection rule (top_<epoch>.pt) for
                                      average_checkpoints.py
+  --balanced-sampling organelle_study   item 7 as specified: an observed organelle first, then a study carrying it
+                                     with weight 1 / sqrt(its images observing the organelle), then an image
+  --organelle-mean-loss              item 7: each loss term averaged per organelle, then over the organelles
+  --term-min-range 0.00392           item 3 guard: no SSIM or PCC term on target crops whose p99.8 - p2 range is
+                                     below 1/255 (flat at 8-bit precision), L1 only there
 """
 import argparse
 import copy
@@ -61,15 +66,25 @@ SPLIT_MANIFEST = Path(os.environ.get("LMC2_SPLIT_MANIFEST", Path(__file__).resol
 PATH_FIELDS = ("data_root", "pairs_csv", "output_dir", "prepared_dir", "train_prepared_dir", "extra_input_dir", "focus_dir")
 
 
-def observed_channel_l1(prediction, target, observed):
-    channel_errors = (prediction.float() - target.float()).abs().mean((-2, -1))
-    valid = observed.bool()
+def _reduce_observed(values, valid, per_organelle=False):
+    """Mean of values (sample, channel) over the valid pairs. per_organelle: mean per channel first, then over the
+    channels with at least one valid pair, so every observed organelle of the batch weighs the same (item 7)."""
     if not valid.any():
         raise ValueError("The batch has no observed fluorescence targets")
-    return channel_errors[valid].mean()
+    if not per_organelle:
+        return values[valid].mean()
+    v = valid.float()
+    n = v.sum(0)
+    per_channel = (values * v).sum(0) / n.clamp_min(1.0)
+    return per_channel[n > 0].mean()
 
 
-def observed_channel_ssim(prediction, target, observed, win=7, k1=0.01, k2=0.03):
+def observed_channel_l1(prediction, target, observed, per_organelle=False):
+    channel_errors = (prediction.float() - target.float()).abs().mean((-2, -1))
+    return _reduce_observed(channel_errors, observed.bool(), per_organelle)
+
+
+def observed_channel_ssim(prediction, target, observed, win=7, k1=0.01, k2=0.03, per_organelle=False):
     """Mean SSIM over the observed (sample, channel) pairs, computed like skimage structural_similarity with its
     defaults and data_range 1 (the local proxy): uniform win x win window, sample covariance, valid region only."""
     p, t = prediction.float(), target.float()
@@ -81,10 +96,7 @@ def observed_channel_ssim(prediction, target, observed, win=7, k1=0.01, k2=0.03)
     vxy = norm * (pool(p * t) - ux * uy)
     c1, c2 = k1 ** 2, k2 ** 2
     s = ((2 * ux * uy + c1) * (2 * vxy + c2)) / ((ux * ux + uy * uy + c1) * (vx + vy + c2))
-    valid = observed.bool()
-    if not valid.any():
-        raise ValueError("The batch has no observed fluorescence targets")
-    return s.mean((-2, -1))[valid].mean()
+    return _reduce_observed(s.mean((-2, -1)), observed.bool(), per_organelle)
 
 
 def _norm_crop(z, p_low=2.0, p_high=99.8):
@@ -95,28 +107,41 @@ def _norm_crop(z, p_low=2.0, p_high=99.8):
     return (z.float() - lo) / (hi - lo).clamp_min(1e-6)
 
 
-def observed_channel_pcc(prediction, target, observed):
+def observed_channel_pcc(prediction, target, observed, per_organelle=False):
     """Mean Pearson correlation over the observed (sample, channel) pairs of the crops."""
     p = prediction.float().flatten(-2)
     t = target.float().flatten(-2)
     p = p - p.mean(-1, keepdim=True)
     t = t - t.mean(-1, keepdim=True)
     r = (p * t).sum(-1) / (p.norm(dim=-1) * t.norm(dim=-1)).clamp_min(1e-6)
-    return r[observed.bool()].mean()
+    return _reduce_observed(r, observed.bool(), per_organelle)
 
 
-def training_loss(prediction, target, observed, ssim_weight, pcc_weight=0.0, ssim_norm=False, term_mask=None):
+def crop_target_range(target, p_low=2.0, p_high=99.8):
+    """p_high - p_low percentile range of each (sample, channel) target crop."""
+    flat = target.float().flatten(-2)
+    q = torch.quantile(flat, torch.tensor([p_low / 100, p_high / 100], device=target.device), dim=-1)
+    return q[1] - q[0]
+
+
+def training_loss(prediction, target, observed, ssim_weight, pcc_weight=0.0, ssim_norm=False, term_mask=None,
+                  term_min_range=0.0, per_organelle=False):
     """(1 - w) L1 + w (1 - SSIM) + beta (1 - PCC) on the observed channels. term_mask (4 booleans) limits the SSIM and
-    PCC terms to some organelles. ssim_norm computes SSIM on prediction and target normalized per crop (p2, p99.8)."""
-    l1 = observed_channel_l1(prediction, target, observed)
+    PCC terms to some organelles. ssim_norm computes SSIM on prediction and target normalized per crop (p2, p99.8).
+    term_min_range > 0 (item 3 guard) leaves the SSIM and PCC terms out on target crops whose p99.8 - p2 range is below
+    it, where the per-crop normalization amplifies noise. Those crops keep the L1 term. per_organelle averages each term
+    per organelle before averaging over the organelles (item 7)."""
+    l1 = observed_channel_l1(prediction, target, observed, per_organelle)
     obs_terms = observed.bool() if term_mask is None else observed.bool() & term_mask[None, :]
+    if term_min_range > 0 and (ssim_weight > 0 or pcc_weight > 0):
+        obs_terms = obs_terms & (crop_target_range(target) >= term_min_range)
     has_terms = bool(obs_terms.any())
     loss = (1.0 - ssim_weight) * l1 if ssim_weight > 0 else l1
     if ssim_weight > 0 and has_terms:
         p, t = (_norm_crop(prediction), _norm_crop(target)) if ssim_norm else (prediction, target)
-        loss = loss + ssim_weight * (1.0 - observed_channel_ssim(p, t, obs_terms))
+        loss = loss + ssim_weight * (1.0 - observed_channel_ssim(p, t, obs_terms, per_organelle=per_organelle))
     if pcc_weight > 0 and has_terms:
-        loss = loss + pcc_weight * (1.0 - observed_channel_pcc(prediction, target, obs_terms))
+        loss = loss + pcc_weight * (1.0 - observed_channel_pcc(prediction, target, obs_terms, per_organelle))
     return loss
 
 
@@ -179,6 +204,24 @@ def organelle_balance_weights(df):
     w = (obs * inv[None, :]).sum(axis=1) / np.maximum(obs.sum(axis=1), 1)
     assert (w > 0).all(), "an image without observed organelles cannot be sampled"
     return w / w.sum()
+
+
+def organelle_study_weights(df):
+    """Sampling probability per image for item 7: an observed organelle first (each organelle with images equally
+    likely), then a study carrying it with weight 1 / sqrt(number of its images that observe the organelle), then an
+    image of that study observing it, uniformly. The probability of an image is the sum over the organelles it observes."""
+    obs = df[[f"{o}_obs" for o in ORGANELLES]].to_numpy().astype(bool)
+    study = df.study.to_numpy()
+    p = np.zeros(len(df))
+    present = [k for k in range(len(ORGANELLES)) if obs[:, k].any()]
+    for k in present:
+        n_so = pd.Series(study[obs[:, k]]).value_counts()
+        w_s = 1.0 / np.sqrt(n_so.astype(float))
+        w_s = w_s / w_s.sum()
+        per_image = (w_s / n_so).reindex(study).to_numpy()
+        p += np.where(obs[:, k], per_image, 0.0) / len(present)
+    assert (p > 0).all(), "an image without observed organelles cannot be sampled"
+    return p / p.sum()
 
 
 def update_top_k(out, top, k, crit, epoch, state):
@@ -279,7 +322,9 @@ def main():
     ap.add_argument("--focus-aug-p", type=float, default=None, help="probability of an off-focus input slice per crop")
     ap.add_argument("--focus-dir", default=None, help="folder written by focus_slices.py build")
     ap.add_argument("--crops-per-image", type=int, default=None)
-    ap.add_argument("--balanced-sampling", choices=["none", "organelle"], default=None)
+    ap.add_argument("--balanced-sampling", choices=["none", "organelle", "organelle_study"], default=None)
+    ap.add_argument("--organelle-mean-loss", action="store_true", default=None)
+    ap.add_argument("--term-min-range", type=float, default=None)
     ap.add_argument("--train-organelles", default=None, help='specialist on these organelles, e.g. "Tubulin,Actin"')
     ap.add_argument("--keep-top-k", type=int, default=None, help="keep the k best checkpoints as top_<epoch>.pt")
     a = ap.parse_args()
@@ -303,7 +348,8 @@ def main():
         focus_aug_p=a.focus_aug_p, focus_dir=Path(a.focus_dir) if a.focus_dir else None,
         crops_per_image=a.crops_per_image,
         balanced_sampling=None if a.balanced_sampling is None else ("" if a.balanced_sampling == "none" else a.balanced_sampling),
-        train_organelles=a.train_organelles, keep_top_k=a.keep_top_k).items() if v is not None}
+        train_organelles=a.train_organelles, keep_top_k=a.keep_top_k, organelle_mean_loss=a.organelle_mean_loss,
+        term_min_range=a.term_min_range).items() if v is not None}
     base_cfg = config_from(a.config_from) if a.config_from else ChallengeConfig()
     if a.prepared_dir and a.prepared_dir.lower() == "none":
         over["prepared_dir"] = None  # read the raw TIFFs even if the copied config names a prepared folder
@@ -356,9 +402,9 @@ def main():
     print(f"device {device} | train images {len(train_ds)} | val images {len(val_ds)} | val subset {len(val_idx)}")
 
     sampler = None
-    if cfg.balanced_sampling == "organelle":
+    if cfg.balanced_sampling in ("organelle", "organelle_study"):
         from torch.utils.data import WeightedRandomSampler
-        w = organelle_balance_weights(train_ds.df)
+        w = organelle_balance_weights(train_ds.df) if cfg.balanced_sampling == "organelle" else organelle_study_weights(train_ds.df)
         sampler = WeightedRandomSampler(torch.as_tensor(w, dtype=torch.double), num_samples=len(train_ds), replacement=True,
                                         generator=torch.Generator().manual_seed(cfg.seed))
         obs = train_ds.df[[f"{o}_obs" for o in ORGANELLES]].to_numpy().astype(bool)
@@ -465,7 +511,8 @@ def main():
                 mod = torch.from_numpy(ids).repeat_interleave(K).to(device)
             with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp):
                 pred = model(x) if mod is None else model(x, mod)
-            loss = training_loss(pred, y, obs, cfg.ssim_weight, cfg.pcc_weight, cfg.ssim_norm, term_mask)
+            loss = training_loss(pred, y, obs, cfg.ssim_weight, cfg.pcc_weight, cfg.ssim_norm, term_mask, cfg.term_min_range,
+                                 cfg.organelle_mean_loss)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
