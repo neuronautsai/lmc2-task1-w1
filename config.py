@@ -73,6 +73,11 @@ class ChallengeConfig:
     train_organelles: str = ""  # comma list (e.g. "Tubulin,Actin"): specialist model, trained, selected and saved on
     # these organelles only (loss masked to them, images without any of them left out). "" = all four
     keep_top_k: int = 0  # > 0 keeps the k best checkpoints by the selection rule as top_<epoch>.pt (average_checkpoints.py)
+    # balanced_sampling "organelle_study" (item 7 as specified): organelle first, then study with weight
+    # 1 / sqrt(its images observing the organelle), then image
+    organelle_mean_loss: bool = False  # item 7: each loss term averaged per organelle, then over the organelles
+    term_min_range: float = 0.0  # item 3 guard: > 0 leaves the SSIM and PCC terms out on target crops whose p99.8 - p2
+    # range is below it (L1 only there). 0 = off
 
 
 def declared_rule(cfg):
