@@ -17,6 +17,7 @@ Markdown copies of the result comments posted on the follow-up task issue (itu-b
 | 11 | [11_review_items2_3_validation_mix.md](11_review_items2_3_validation_mix.md) | Review of 6 December, items 2 and 3: gamma plan on the validation split, item 4 ensemble, mixture weights chosen on the held-out studies and checked on the validation split, GPU check |
 | 12 | [12_mix_package_time_check.md](12_mix_package_time_check.md) | Item 3 follow-up: container files for the chosen mixture, time check of six models on a T4, status of the review of 6 December |
 | 13 | [13_step12_remaining_items.md](13_step12_remaining_items.md) | Review of 6 December, remaining items: focus augmentation, ConvNeXt-Tiny, balanced sampling, Tubulin and Actin specialist, 512 px crops, top-3 averaging, focus sensitivity |
+| 14 | [14_step13_heldout_convnext_mix.md](14_step13_heldout_convnext_mix.md) | Review of 6 December: held-out decisions for the step 12 models, ConvNeXt mixture with the Run A ensemble, T4 timing, correction to record 13 |
 
 Week 1 work of this task that was posted on #323 before the move to #333 (collected in comment 2):
 
